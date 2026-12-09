@@ -25,6 +25,24 @@ _IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 _DATE_IN_NAME_RE = re.compile(r"(20\d{6})")
 _DATE_SEGMENT_RE = re.compile(r"^(20\d{6})$")
 
+# Dialers whose recordings are archived in Google Cloud Storage instead of the
+# central recording mirror (key = dialer host with dots replaced by
+# underscores, value = bucket folder).
+GCS_RECORDING_BUCKET_URL = "https://storage.googleapis.com/dialer_recordings_2026"
+GCS_RECORDING_FOLDERS = {
+    "192_168_3_8": "vaishali",
+}
+
+
+def _gcs_recording_url(folder: str, date_folder: str, filename: str) -> str:
+    """Build the bucket URL: <bucket>/<folder>/YYYY/MM/DD/<file>.mp3."""
+    if filename.lower().endswith(".wav"):
+        filename = filename[:-4] + ".mp3"
+    return (
+        f"{GCS_RECORDING_BUCKET_URL}/{folder}/"
+        f"{date_folder[:4]}/{date_folder[4:6]}/{date_folder[6:8]}/{filename}"
+    )
+
 
 def _with_scheme(url: str) -> str:
     url = (url or "").strip()
@@ -80,6 +98,24 @@ def normalize_recording_url(
     if not filename:
         return raw
 
+    host_folder = host.replace(".", "_")
+    path_segments = [segment for segment in parts.path.split("/") if segment]
+    mirror_folder = path_segments[0] if len(path_segments) > 1 else ""
+
+    # Recordings archived in the bucket, whether the URL still points at the
+    # dialer host or already at the central mirror layout.
+    gcs_folder = (
+        GCS_RECORDING_FOLDERS.get(host_folder)
+        or GCS_RECORDING_FOLDERS.get(mirror_folder)
+    )
+    if gcs_folder:
+        date_folder = _date_from_url(parts, filename) or (
+            call_time.strftime("%Y%m%d") if call_time is not None else None
+        )
+        if not date_folder:
+            return raw
+        return _gcs_recording_url(gcs_folder, date_folder, filename)
+
     base_url = (getattr(get_settings(), "recording_base_url", None) or "").strip().rstrip("/")
     if not base_url:
         return raw
@@ -88,8 +124,6 @@ def normalize_recording_url(
     if host == base_host:
         # Already pointing at the recording mirror.
         return candidate
-
-    host_folder = host.replace(".", "_")
 
     # Already in the mirrored layout.
     if parts.path.lstrip("/").startswith(f"{host_folder}/"):
