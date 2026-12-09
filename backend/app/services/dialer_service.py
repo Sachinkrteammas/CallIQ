@@ -8,7 +8,11 @@ from app.models.call_log import CallLog
 from app.models.client import Client
 from app.models.settings import Setting
 from app.services import cdr_service
-from app.services.recording_url import normalize_recording_url
+from app.services.recording_url import (
+    GCS_UPLOAD_DELAY_MINUTES,
+    is_gcs_recording_url,
+    normalize_recording_url,
+)
 
 
 def _is_sales(client: Client) -> bool:
@@ -168,7 +172,44 @@ def _fetch_dialer_payload(
             continue
         seen.add(call_id)
         deduped.append(row)
-    return deduped
+
+    return _hold_pending_gcs_uploads(deduped)
+
+
+def _hold_pending_gcs_uploads(payload: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Drop calls whose recording has not been uploaded to the bucket yet.
+
+    Maple-style recordings appear in Google Cloud Storage about an hour after
+    the call, so auditing one straight away would transcribe a 404. Held calls
+    are picked up by a later run (the fetch window reaches back far enough).
+    """
+    cutoff = (
+        datetime.utcnow()
+        + timedelta(hours=5, minutes=30)
+        - timedelta(minutes=GCS_UPLOAD_DELAY_MINUTES)
+    )
+
+    kept: List[Dict[str, Any]] = []
+    held = 0
+
+    for row in payload:
+        start_time = row.get("start_time")
+        if (
+            is_gcs_recording_url(row.get("recording_path"))
+            and start_time
+            and start_time > cutoff
+        ):
+            held += 1
+            continue
+        kept.append(row)
+
+    if held:
+        print(
+            f"[dialer] holding {held} call(s) newer than "
+            f"{GCS_UPLOAD_DELAY_MINUTES}m - recording not uploaded yet"
+        )
+
+    return kept
 
 
 def fetch_calls_for_client(db: Session, client: Client, limit: int = None) -> int:

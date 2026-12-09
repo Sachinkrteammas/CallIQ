@@ -33,6 +33,15 @@ GCS_RECORDING_FOLDERS = {
     "192_168_3_8": "vaishali",
 }
 
+# A recording reaches the bucket roughly an hour after the call ends, so a call
+# fetched sooner than this would be stored with a URL that still 404s.
+GCS_UPLOAD_DELAY_MINUTES = 60
+
+
+def is_gcs_recording_url(url: str) -> bool:
+    """True when the URL points at the recordings bucket."""
+    return (url or "").strip().startswith(f"{GCS_RECORDING_BUCKET_URL}/")
+
 
 def _gcs_recording_url(folder: str, date_folder: str, filename: str) -> str:
     """Build the bucket URL: <bucket>/<folder>/YYYY/MM/DD/<file>.mp3."""
